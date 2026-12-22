@@ -53,6 +53,8 @@ import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
 import java.util.Locale;
 
 import mobile.Mobile;
@@ -986,6 +988,91 @@ public final class JSAndroid {
             activity.webView.setBackgroundColor(colorVal);
             if (activity.keyboardWorkaround != null) activity.keyboardWorkaround.enableNavigationOverlay(activity.webView);
         });
+    }
+
+    private static final String LAN_PAIR_FILE = "youth-lan-pair.json";
+
+    private File lanPairFile() {
+        return new File(activity.getFilesDir(), LAN_PAIR_FILE);
+    }
+
+    @JavascriptInterface
+    public String lanPairStatus() {
+        final JSONObject result = new JSONObject();
+        try {
+            final File file = lanPairFile();
+            result.put("ok", true);
+            result.put("imported", file.isFile());
+            if (file.isFile()) {
+                final JSONObject pair = new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
+                result.put("address", pair.optString("Address"));
+            }
+        } catch (final Exception e) {
+            Utils.logError("lan-sync", "read pair status failed", e);
+            try {
+                result.put("ok", false);
+                result.put("error", String.valueOf(e.getMessage()));
+            } catch (final Exception ignored) {
+            }
+        }
+        return result.toString();
+    }
+
+    @JavascriptInterface
+    public String lanImportPair(final String content) {
+        final JSONObject result = new JSONObject();
+        try {
+            final JSONObject pair = new JSONObject(content);
+            if (pair.optString("Address").isEmpty() || pair.optString("Token").length() < 24 ||
+                    !pair.has("Certificate") || !pair.has("Key")) {
+                throw new IllegalArgumentException("配对文件无效");
+            }
+            final File file = lanPairFile();
+            final File tmp = new File(activity.getFilesDir(), LAN_PAIR_FILE + ".tmp");
+            try (FileOutputStream out = new FileOutputStream(tmp)) {
+                out.write(content.getBytes(StandardCharsets.UTF_8));
+            }
+            if (file.exists() && !file.delete()) {
+                throw new IllegalStateException("无法替换原配对文件");
+            }
+            if (!tmp.renameTo(file)) {
+                throw new IllegalStateException("无法保存配对文件");
+            }
+            result.put("ok", true);
+            result.put("address", pair.optString("Address"));
+        } catch (final Exception e) {
+            Utils.logError("lan-sync", "import pair failed", e);
+            try {
+                result.put("ok", false);
+                result.put("error", String.valueOf(e.getMessage()));
+            } catch (final Exception ignored) {
+            }
+        }
+        return result.toString();
+    }
+
+    @JavascriptInterface
+    public String lanSyncWorkspace(final String decisionsJson) {
+        try {
+            final File pair = lanPairFile();
+            if (!pair.isFile()) {
+                return "{\"Error\":\"尚未导入配对文件\"}";
+            }
+            return Mobile.lanSyncWorkspace(pair.getAbsolutePath(), decisionsJson == null ? "" : decisionsJson);
+        } catch (final Throwable e) {
+            Utils.logError("lan-sync", "sync workspace failed", e);
+            return "{\"Error\":\"局域网同步调用失败\"}";
+        }
+    }
+
+    @JavascriptInterface
+    public String lanReadRecovery(final String ticket) {
+        try {
+            return Mobile.lanReadRecovery(ticket == null ? "" : ticket);
+        } catch (final Throwable e) {
+            Utils.logError("lan-sync", "read conflict recovery failed", e);
+            return "{\"Error\":\"读取冲突备份失败\"}";
+        }
     }
 
     private int parseColor(String str) {
