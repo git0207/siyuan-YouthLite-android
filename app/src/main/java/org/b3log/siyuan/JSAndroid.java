@@ -56,6 +56,8 @@ import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 
 import mobile.Mobile;
 
@@ -1001,8 +1003,13 @@ public final class JSAndroid {
         final JSONObject result = new JSONObject();
         try {
             final File file = lanPairFile();
+            final boolean isolated = Mobile.cloudBackupIsLANIsolated();
             result.put("ok", true);
             result.put("imported", file.isFile());
+            if (isolated) {
+                result.put("paused", true);
+                result.put("isolated", true);
+            }
             if (file.isFile()) {
                 final JSONObject pair = new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
                 result.put("address", pair.optString("Address"));
@@ -1072,6 +1079,220 @@ public final class JSAndroid {
         } catch (final Throwable e) {
             Utils.logError("lan-sync", "read conflict recovery failed", e);
             return "{\"Error\":\"读取冲突备份失败\"}";
+        }
+    }
+
+    private final ExecutorService cloudBackupExecutor = Executors.newSingleThreadExecutor();
+    private CloudBackupVaultStore cloudBackupVaultStore;
+
+    private synchronized CloudBackupVaultStore cloudVault() {
+        if (cloudBackupVaultStore == null) {
+            cloudBackupVaultStore = new CloudBackupVaultStore(activity.getFilesDir());
+        }
+        return cloudBackupVaultStore;
+    }
+
+    private JSONObject buildMobileCloudRuntimeConfig(final CloudBackupVaultStore.StoredConfig cfg) throws Exception {
+        final JSONObject obj = new JSONObject();
+        obj.put("region", cfg.region);
+        obj.put("endpoint", cfg.endpoint);
+        obj.put("bucket", cfg.bucket);
+        obj.put("accessKeyId", cfg.accessKeyId);
+        obj.put("accessKeySecret", cfg.accessKeySecret);
+        obj.put("keyPrefix", cfg.keyPrefix);
+        obj.put("repoID", cfg.repoID);
+        obj.put("masterKeyBase64", cfg.masterKeyBase64);
+        obj.put("deviceName", Build.MANUFACTURER + " " + Build.MODEL);
+        obj.put("deviceOS", "android");
+        return obj;
+    }
+
+    private void resolveCloudBackupPromise(final String reqId, final String jsonResult) {
+        final String safeId = JSONObject.quote(reqId == null ? "" : reqId);
+        final String safePayload = JSONObject.quote(jsonResult == null ? "{\"ok\":false,\"error\":\"empty response\"}" : jsonResult);
+        activity.runOnUiThread(() -> {
+            if (activity.webView != null) {
+                activity.webView.evaluateJavascript(
+                        "window.__youthCloudBackupResolve && window.__youthCloudBackupResolve(" + safeId + "," + safePayload + ");",
+                        null
+                );
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public String cloudBackupStatus() {
+        try {
+            return Mobile.cloudBackupStatus(cloudVault().publicConfigJson());
+        } catch (final Throwable e) {
+            Utils.logError("cloud-backup", "status failed", e);
+            return "{\"ok\":false,\"error\":\"读取云端备份状态失败\"}";
+        }
+    }
+
+    @JavascriptInterface
+    public void cloudBackupTestAsync(final String reqId, final String payloadJson) {
+        cloudBackupExecutor.execute(() -> {
+            try {
+                final JSONObject input = new JSONObject(payloadJson == null || payloadJson.isEmpty() ? "{}" : payloadJson);
+                final CloudBackupVaultStore.StoredConfig existing = cloudVault().load();
+                final CloudBackupVaultStore.StoredConfig merged = CloudBackupVaultStore.merge(existing, input);
+                final String resp = Mobile.cloudBackupTest(buildMobileCloudRuntimeConfig(merged).toString());
+                resolveCloudBackupPromise(reqId, resp);
+            } catch (final Throwable e) {
+                Utils.logError("cloud-backup", "test connection failed", e);
+                resolveCloudBackupPromise(reqId, "{\"ok\":false,\"error\":\"连接测试失败\"}");
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void cloudBackupConfigureAsync(final String reqId, final String payloadJson) {
+        cloudBackupExecutor.execute(() -> {
+            try {
+                final JSONObject input = new JSONObject(payloadJson == null || payloadJson.isEmpty() ? "{}" : payloadJson);
+                final CloudBackupVaultStore.StoredConfig existing = cloudVault().load();
+                final CloudBackupVaultStore.StoredConfig merged = CloudBackupVaultStore.merge(existing, input);
+                final JSONObject req = buildMobileCloudRuntimeConfig(merged);
+                req.put("passphrase", input.optString("passphrase", ""));
+                req.put("recoveryKey", input.optString("recoveryKey", ""));
+
+                final String rawResp = Mobile.cloudBackupConfigure(req.toString());
+                final JSONObject parsed = new JSONObject(rawResp);
+                if (!parsed.optBoolean("ok", false)) {
+                    resolveCloudBackupPromise(reqId, rawResp);
+                    return;
+                }
+                merged.repoID = parsed.optString("repoID", merged.repoID);
+                final String mk = parsed.optString("masterKeyBase64", "");
+                if (!mk.isEmpty()) {
+                    merged.masterKeyBase64 = mk;
+                }
+                cloudVault().save(merged);
+
+                // 绝不将 masterKeyBase64 返回给 WebView，仅回传安全状态 JSON。
+                final JSONObject safeStatus = new JSONObject(Mobile.cloudBackupStatus(cloudVault().publicConfigJson()));
+                safeStatus.put("createdNewVault", parsed.optBoolean("createdNewVault", false));
+                safeStatus.put("message", parsed.optString("message", "云端加密仓库配置已保存并解锁。"));
+                resolveCloudBackupPromise(reqId, safeStatus.toString());
+            } catch (final Throwable e) {
+                Utils.logError("cloud-backup", "configure failed", e);
+                resolveCloudBackupPromise(reqId, "{\"ok\":false,\"error\":\"保存云端备份配置失败\"}");
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public String cloudBackupStart(final String memo, final boolean fullCheck, final boolean force) {
+        try {
+            final CloudBackupVaultStore.StoredConfig cfg = cloudVault().load();
+            if (cfg == null || !cfg.hasCredentials() || !cfg.vaultUnlocked()) {
+                return "{\"ok\":false,\"error\":\"请先完成阿里云 OSS 配置并解锁云端备份仓库\"}";
+            }
+            return Mobile.cloudBackupStart(
+                    buildMobileCloudRuntimeConfig(cfg).toString(),
+                    memo == null ? "" : memo,
+                    fullCheck,
+                    force
+            );
+        } catch (final Throwable e) {
+            Utils.logError("cloud-backup", "start failed", e);
+            return "{\"ok\":false,\"error\":\"启动云端备份失败\"}";
+        }
+    }
+
+    @JavascriptInterface
+    public void cloudBackupSnapshotsAsync(final String reqId, final String deviceFilter) {
+        cloudBackupExecutor.execute(() -> {
+            try {
+                final CloudBackupVaultStore.StoredConfig cfg = cloudVault().load();
+                if (cfg == null || !cfg.hasCredentials() || !cfg.vaultUnlocked()) {
+                    resolveCloudBackupPromise(reqId, "{\"ok\":false,\"error\":\"请先完成阿里云 OSS 配置并解锁云端备份仓库\"}");
+                    return;
+                }
+                final String resp = Mobile.cloudBackupListSnapshots(
+                        buildMobileCloudRuntimeConfig(cfg).toString(),
+                        deviceFilter == null ? "all" : deviceFilter
+                );
+                resolveCloudBackupPromise(reqId, resp);
+            } catch (final Throwable e) {
+                Utils.logError("cloud-backup", "list snapshots failed", e);
+                resolveCloudBackupPromise(reqId, "{\"ok\":false,\"error\":\"读取云端备份历史失败\"}");
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public String cloudBackupRestoreStart(final String deviceID, final String snapshotID, final String passphrase, final String recoveryKey) {
+        try {
+            final CloudBackupVaultStore.StoredConfig cfg = cloudVault().load();
+            if (cfg == null || !cfg.hasCredentials() || cfg.repoID.isEmpty()) {
+                return "{\"ok\":false,\"error\":\"请先完成阿里云 OSS 配置并解锁云端备份仓库\"}";
+            }
+            final File baseDir = activity.getExternalFilesDir(null);
+            if (baseDir == null) {
+                return "{\"ok\":false,\"error\":\"无法访问手机应用工作空间目录\"}";
+            }
+            final String safeSnap = (snapshotID == null ? "snapshot" : snapshotID).replaceAll("[^A-Za-z0-9._-]", "_");
+            File targetDir = new File(baseDir, "restored-" + safeSnap);
+            if (targetDir.exists()) {
+                targetDir = new File(baseDir, "restored-" + safeSnap + "-" + System.currentTimeMillis());
+            }
+            return Mobile.cloudBackupRestoreStart(
+                    buildMobileCloudRuntimeConfig(cfg).toString(),
+                    deviceID == null ? "" : deviceID,
+                    snapshotID == null ? "" : snapshotID,
+                    targetDir.getAbsolutePath(),
+                    passphrase == null ? "" : passphrase,
+                    recoveryKey == null ? "" : recoveryKey
+            );
+        } catch (final Throwable e) {
+            Utils.logError("cloud-backup", "restore start failed", e);
+            return "{\"ok\":false,\"error\":\"启动云端恢复失败\"}";
+        }
+    }
+
+    @JavascriptInterface
+    public String cloudBackupClearIsolation(final boolean confirm) {
+        try {
+            return Mobile.cloudBackupClearLANIsolation(confirm);
+        } catch (final Throwable e) {
+            Utils.logError("cloud-backup", "clear isolation failed", e);
+            return "{\"ok\":false,\"error\":\"解除局域网隔离失败\"}";
+        }
+    }
+
+    @JavascriptInterface
+    public String cloudBackupExportRecovery() {
+        try {
+            final CloudBackupVaultStore.StoredConfig cfg = cloudVault().load();
+            if (cfg == null || !cfg.vaultUnlocked()) {
+                return "{\"ok\":false,\"error\":\"云端备份仓库尚未解锁\"}";
+            }
+            final String keyText = Mobile.cloudBackupFormatRecoveryKey(cfg.repoID, cfg.masterKeyBase64);
+            if (keyText == null || keyText.isEmpty()) {
+                return "{\"ok\":false,\"error\":\"生成离线恢复密钥失败\"}";
+            }
+            final File docsDir = activity.getExternalFilesDir(Environment.DIRECTORY_DOCUMENTS);
+            if (docsDir == null || (!docsDir.exists() && !docsDir.mkdirs())) {
+                return "{\"ok\":false,\"error\":\"无法创建文档导出目录\"}";
+            }
+            final String fileName = "siyuan-backup-recovery-" + cfg.repoID + "-" + System.currentTimeMillis() + ".json";
+            final File outFile = new File(docsDir, fileName);
+            if (!outFile.createNewFile()) {
+                return "{\"ok\":false,\"error\":\"目标恢复密钥文件已存在\"}";
+            }
+            try (FileOutputStream out = new FileOutputStream(outFile)) {
+                out.write((keyText + "\n").getBytes(StandardCharsets.UTF_8));
+                out.getFD().sync();
+            }
+            final JSONObject res = new JSONObject();
+            res.put("ok", true);
+            res.put("message", "离线恢复密钥已导出至 " + outFile.getAbsolutePath() + "，请转移到安全离线介质并删除手机副本。");
+            return res.toString();
+        } catch (final Throwable e) {
+            Utils.logError("cloud-backup", "export recovery key failed", e);
+            return "{\"ok\":false,\"error\":\"导出离线恢复密钥失败\"}";
         }
     }
 
