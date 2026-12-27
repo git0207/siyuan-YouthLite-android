@@ -1058,6 +1058,39 @@ public final class JSAndroid {
         return result.toString();
     }
 
+    private final ExecutorService lanSyncExecutor = Executors.newSingleThreadExecutor();
+
+    private void resolveLanSyncPromise(final String reqId, final String jsonResult) {
+        final String safeId = JSONObject.quote(reqId == null ? "" : reqId);
+        final String safePayload = JSONObject.quote(jsonResult == null ? "{\"Error\":\"局域网同步无响应\"}" : jsonResult);
+        activity.runOnUiThread(() -> {
+            if (activity.webView != null) {
+                activity.webView.evaluateJavascript(
+                        "window.__youthLanSyncResolve && window.__youthLanSyncResolve(" + safeId + "," + safePayload + ");",
+                        null
+                );
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public void lanSyncWorkspaceAsync(final String reqId, final String decisionsJson) {
+        lanSyncExecutor.execute(() -> {
+            try {
+                final File pair = lanPairFile();
+                if (!pair.isFile()) {
+                    resolveLanSyncPromise(reqId, "{\"Error\":\"尚未导入配对文件\"}");
+                    return;
+                }
+                final String resp = Mobile.lanSyncWorkspace(pair.getAbsolutePath(), decisionsJson == null ? "" : decisionsJson);
+                resolveLanSyncPromise(reqId, resp);
+            } catch (final Throwable e) {
+                Utils.logError("lan-sync", "async sync workspace failed", e);
+                resolveLanSyncPromise(reqId, "{\"Error\":\"局域网同步调用失败\"}");
+            }
+        });
+    }
+
     @JavascriptInterface
     public String lanSyncWorkspace(final String decisionsJson) {
         try {
