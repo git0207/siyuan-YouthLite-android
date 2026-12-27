@@ -1468,6 +1468,10 @@ public class MainActivity extends AppCompatActivity implements com.blankj.utilco
     protected void onStop() {
         super.onStop();
         if (webView != null) {
+            // 部分 WebView 延迟派发页面隐藏事件，前端会合并两次通知。
+            if (!isChangingConfigurations() && !isFinishing()) {
+                webView.evaluateJavascript("window.__youthOSSBackground && window.__youthOSSBackground()", null);
+            }
             final KeyguardManager keyguardManager = (KeyguardManager) getSystemService(KEYGUARD_SERVICE);
             if (keyguardManager != null && keyguardManager.isKeyguardLocked()) {
                 webView.evaluateJavascript("javascript:window.lockscreenByMode && window.lockscreenByMode()", null);
