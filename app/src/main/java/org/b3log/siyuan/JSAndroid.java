@@ -20,6 +20,9 @@ import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.media.MediaScannerConnection;
+import android.net.ConnectivityManager;
+import android.net.Network;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Environment;
@@ -1326,6 +1329,82 @@ public final class JSAndroid {
         } catch (final Throwable e) {
             Utils.logError("cloud-backup", "export recovery key failed", e);
             return "{\"ok\":false,\"error\":\"导出离线恢复密钥失败\"}";
+        }
+    }
+
+    private final ExecutorService ossSyncExecutor = Executors.newSingleThreadExecutor();
+
+    private boolean isOnWifiNetwork() {
+        try {
+            final ConnectivityManager cm = (ConnectivityManager) activity.getSystemService(Context.CONNECTIVITY_SERVICE);
+            if (cm == null) {
+                return false;
+            }
+            final Network active = cm.getActiveNetwork();
+            if (active == null) {
+                return false;
+            }
+            final NetworkCapabilities caps = cm.getNetworkCapabilities(active);
+            return caps != null && (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)
+                    || caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET));
+        } catch (final Throwable ignored) {
+            return false;
+        }
+    }
+
+    private void resolveOSSSyncPromise(final String reqId, final String jsonResult) {
+        final String safeId = JSONObject.quote(reqId == null ? "" : reqId);
+        final String safePayload = JSONObject.quote(jsonResult == null ? "{\"Error\":\"OSS 双向同步无响应\"}" : jsonResult);
+        activity.runOnUiThread(() -> {
+            if (activity.webView != null) {
+                activity.webView.evaluateJavascript(
+                        "window.__youthOSSSyncResolve && window.__youthOSSSyncResolve(" + safeId + "," + safePayload + ");",
+                        null
+                );
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public String ossSyncStatus() {
+        try {
+            final JSONObject st = new JSONObject(Mobile.ossSyncStatus(cloudVault().publicConfigJson()));
+            st.put("onWifi", isOnWifiNetwork());
+            return st.toString();
+        } catch (final Throwable e) {
+            Utils.logError("oss-sync", "status failed", e);
+            return "{\"ok\":false,\"error\":\"读取 OSS 双向同步状态失败\"}";
+        }
+    }
+
+    @JavascriptInterface
+    public void ossSyncWorkspaceAsync(final String reqId, final String decisionsJson) {
+        ossSyncExecutor.execute(() -> {
+            try {
+                final CloudBackupVaultStore.StoredConfig cfg = cloudVault().load();
+                if (cfg == null || !cfg.hasCredentials() || !cfg.vaultUnlocked()) {
+                    resolveOSSSyncPromise(reqId, "{\"Error\":\"请先完成阿里云 OSS 配置并解锁云端加密仓库\"}");
+                    return;
+                }
+                final String resp = Mobile.ossSyncWorkspace(
+                        buildMobileCloudRuntimeConfig(cfg).toString(),
+                        decisionsJson == null ? "" : decisionsJson
+                );
+                resolveOSSSyncPromise(reqId, resp);
+            } catch (final Throwable e) {
+                Utils.logError("oss-sync", "async sync workspace failed", e);
+                resolveOSSSyncPromise(reqId, "{\"Error\":\"阿里云 OSS 双向同步调用失败\"}");
+            }
+        });
+    }
+
+    @JavascriptInterface
+    public String ossSyncReadRecovery(final String ticket) {
+        try {
+            return Mobile.ossSyncReadRecovery(ticket == null ? "" : ticket);
+        } catch (final Throwable e) {
+            Utils.logError("oss-sync", "read conflict recovery failed", e);
+            return "{\"Error\":\"读取 OSS 同步冲突备份失败\"}";
         }
     }
 
