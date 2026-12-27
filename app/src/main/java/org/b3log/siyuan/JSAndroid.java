@@ -995,129 +995,6 @@ public final class JSAndroid {
         });
     }
 
-    private static final String LAN_PAIR_FILE = "youth-lan-pair.json";
-
-    private File lanPairFile() {
-        return new File(activity.getFilesDir(), LAN_PAIR_FILE);
-    }
-
-    @JavascriptInterface
-    public String lanPairStatus() {
-        final JSONObject result = new JSONObject();
-        try {
-            final File file = lanPairFile();
-            final boolean isolated = Mobile.cloudBackupIsLANIsolated();
-            result.put("ok", true);
-            result.put("imported", file.isFile());
-            if (isolated) {
-                result.put("paused", true);
-                result.put("isolated", true);
-            }
-            if (file.isFile()) {
-                final JSONObject pair = new JSONObject(new String(Files.readAllBytes(file.toPath()), StandardCharsets.UTF_8));
-                result.put("address", pair.optString("Address"));
-            }
-        } catch (final Exception e) {
-            Utils.logError("lan-sync", "read pair status failed", e);
-            try {
-                result.put("ok", false);
-                result.put("error", String.valueOf(e.getMessage()));
-            } catch (final Exception ignored) {
-            }
-        }
-        return result.toString();
-    }
-
-    @JavascriptInterface
-    public String lanImportPair(final String content) {
-        final JSONObject result = new JSONObject();
-        try {
-            final JSONObject pair = new JSONObject(content);
-            if (pair.optString("Address").isEmpty() || pair.optString("Token").length() < 24 ||
-                    !pair.has("Certificate") || !pair.has("Key")) {
-                throw new IllegalArgumentException("配对文件无效");
-            }
-            final File file = lanPairFile();
-            final File tmp = new File(activity.getFilesDir(), LAN_PAIR_FILE + ".tmp");
-            try (FileOutputStream out = new FileOutputStream(tmp)) {
-                out.write(content.getBytes(StandardCharsets.UTF_8));
-            }
-            if (file.exists() && !file.delete()) {
-                throw new IllegalStateException("无法替换原配对文件");
-            }
-            if (!tmp.renameTo(file)) {
-                throw new IllegalStateException("无法保存配对文件");
-            }
-            result.put("ok", true);
-            result.put("address", pair.optString("Address"));
-        } catch (final Exception e) {
-            Utils.logError("lan-sync", "import pair failed", e);
-            try {
-                result.put("ok", false);
-                result.put("error", String.valueOf(e.getMessage()));
-            } catch (final Exception ignored) {
-            }
-        }
-        return result.toString();
-    }
-
-    private final ExecutorService lanSyncExecutor = Executors.newSingleThreadExecutor();
-
-    private void resolveLanSyncPromise(final String reqId, final String jsonResult) {
-        final String safeId = JSONObject.quote(reqId == null ? "" : reqId);
-        final String safePayload = JSONObject.quote(jsonResult == null ? "{\"Error\":\"局域网同步无响应\"}" : jsonResult);
-        activity.runOnUiThread(() -> {
-            if (activity.webView != null) {
-                activity.webView.evaluateJavascript(
-                        "window.__youthLanSyncResolve && window.__youthLanSyncResolve(" + safeId + "," + safePayload + ");",
-                        null
-                );
-            }
-        });
-    }
-
-    @JavascriptInterface
-    public void lanSyncWorkspaceAsync(final String reqId, final String decisionsJson) {
-        lanSyncExecutor.execute(() -> {
-            try {
-                final File pair = lanPairFile();
-                if (!pair.isFile()) {
-                    resolveLanSyncPromise(reqId, "{\"Error\":\"尚未导入配对文件\"}");
-                    return;
-                }
-                final String resp = Mobile.lanSyncWorkspace(pair.getAbsolutePath(), decisionsJson == null ? "" : decisionsJson);
-                resolveLanSyncPromise(reqId, resp);
-            } catch (final Throwable e) {
-                Utils.logError("lan-sync", "async sync workspace failed", e);
-                resolveLanSyncPromise(reqId, "{\"Error\":\"局域网同步调用失败\"}");
-            }
-        });
-    }
-
-    @JavascriptInterface
-    public String lanSyncWorkspace(final String decisionsJson) {
-        try {
-            final File pair = lanPairFile();
-            if (!pair.isFile()) {
-                return "{\"Error\":\"尚未导入配对文件\"}";
-            }
-            return Mobile.lanSyncWorkspace(pair.getAbsolutePath(), decisionsJson == null ? "" : decisionsJson);
-        } catch (final Throwable e) {
-            Utils.logError("lan-sync", "sync workspace failed", e);
-            return "{\"Error\":\"局域网同步调用失败\"}";
-        }
-    }
-
-    @JavascriptInterface
-    public String lanReadRecovery(final String ticket) {
-        try {
-            return Mobile.lanReadRecovery(ticket == null ? "" : ticket);
-        } catch (final Throwable e) {
-            Utils.logError("lan-sync", "read conflict recovery failed", e);
-            return "{\"Error\":\"读取冲突备份失败\"}";
-        }
-    }
-
     private final ExecutorService cloudBackupExecutor = Executors.newSingleThreadExecutor();
     private CloudBackupVaultStore cloudBackupVaultStore;
 
@@ -1300,7 +1177,7 @@ public final class JSAndroid {
             return Mobile.cloudBackupClearLANIsolation(confirm);
         } catch (final Throwable e) {
             Utils.logError("cloud-backup", "clear isolation failed", e);
-            return "{\"ok\":false,\"error\":\"解除局域网隔离失败\"}";
+            return "{\"ok\":false,\"error\":\"解除同步隔离失败\"}";
         }
     }
 
