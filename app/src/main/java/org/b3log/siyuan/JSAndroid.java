@@ -1190,6 +1190,12 @@ public final class JSAndroid {
                 final CloudBackupVaultStore.StoredConfig existing = cloudVault().load();
                 final CloudBackupVaultStore.StoredConfig merged = CloudBackupVaultStore.merge(existing, input);
                 final JSONObject req = buildMobileCloudRuntimeConfig(merged);
+                final String previousID = existing == null ? "" : existing.repoID;
+                req.put("previousRepoID", previousID);
+                req.put("repoID", input.optString("repoID", merged.repoID).trim());
+                if (existing != null && (!merged.bucket.equals(existing.bucket) || !merged.keyPrefix.equals(existing.keyPrefix))) {
+                    req.remove("masterKeyBase64");
+                }
                 req.put("passphrase", input.optString("passphrase", ""));
                 req.put("recoveryKey", input.optString("recoveryKey", ""));
 
