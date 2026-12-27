@@ -1142,6 +1142,27 @@ public final class JSAndroid {
     }
 
     @JavascriptInterface
+    public void cloudRetentionAsync(final String reqId, final String payload) {
+        cloudBackupExecutor.execute(() -> {
+            try {
+                final CloudBackupVaultStore.StoredConfig cfg = cloudVault().load();
+                if (cfg == null || !cfg.hasCredentials() || !cfg.vaultUnlocked()) {
+                    resolveCloudBackupPromise(reqId, "{\"ok\":false,\"error\":\"请先完成阿里云 OSS 配置并解锁云端备份仓库\"}");
+                    return;
+                }
+                final String resp = Mobile.cloudRetention(
+                        buildMobileCloudRuntimeConfig(cfg).toString(),
+                        payload
+                );
+                resolveCloudBackupPromise(reqId, resp);
+            } catch (final Throwable e) {
+                Utils.logError("cloud-backup", "retention failed", e);
+                resolveCloudBackupPromise(reqId, "{\"ok\":false,\"error\":\"管理云端备份失败\"}");
+            }
+        });
+    }
+
+    @JavascriptInterface
     public String cloudBackupRestoreStart(final String deviceID, final String snapshotID, final String passphrase, final String recoveryKey) {
         try {
             final CloudBackupVaultStore.StoredConfig cfg = cloudVault().load();
