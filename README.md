@@ -12,6 +12,8 @@
 
 ## 二、目前已实现的功能
 
+第 52 版双端已验收。Android 原生代码沿用 `f1eec9c`，构建时使用[主仓库第 52 版源码](https://github.com/git0207/siyuan-YouthLite/commit/2added1b01820217baec252e4027e56c06895799)生成的 `kernel.aar` 和 `app.zip`，以保持移动端与桌面端的页面图标和引用统计规则一致。
+
 配合主仓库 `windows-lite` 编译产出的 `kernel.aar`（ARM64 Go 内核）与 `app.zip`（移动端前端资源），安卓端完整支持以下能力：
 
 1. **Android Keystore 加密配置存储**（`CloudBackupVaultStore.java`）：
