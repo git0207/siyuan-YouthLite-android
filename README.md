@@ -12,6 +12,8 @@
 
 ## 二、目前已实现的功能
 
+第 53 版双端已验收。Android 测试包基于本仓库 `71b5079`，沿用第 52 版的 `app.zip`，使用[主仓库第 53 版源码](https://github.com/git0207/siyuan-YouthLite/commit/c065bd89639bdfe939bb50e8ca37064539fdb754)重新构建 ARM64 `kernel.aar`。共享内核在 OSS 上传遇到临时网络故障时降低并发，对不可覆盖的数据块最多额外重试两次，连续成功后逐步恢复并发。
+
 第 52 版双端已验收。Android 原生代码沿用 `f1eec9c`，构建时使用[主仓库第 52 版源码](https://github.com/git0207/siyuan-YouthLite/commit/2added1b01820217baec252e4027e56c06895799)生成的 `kernel.aar` 和 `app.zip`，以保持移动端与桌面端的页面图标和引用统计规则一致。
 
 配合主仓库 `windows-lite` 编译产出的 `kernel.aar`（ARM64 Go 内核）与 `app.zip`（移动端前端资源），安卓端完整支持以下能力：
